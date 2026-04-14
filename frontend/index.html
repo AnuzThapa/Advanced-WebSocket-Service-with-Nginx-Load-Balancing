@@ -1,0 +1,1414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NEXUS — Real-time WS Terminal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Syne:wght@400;700;800&display=swap" rel="stylesheet" />
+<style>
+/* ═══════════════════════════════════════
+   DESIGN TOKENS
+═══════════════════════════════════════ */
+:root {
+  --bg:        #080c0a;
+  --bg2:       #0d1410;
+  --bg3:       #111a14;
+  --surface:   #141f17;
+  --border:    #1e2e22;
+  --border2:   #263b2b;
+  --green:     #00ff6a;
+  --green2:    #00cc55;
+  --green3:    #008833;
+  --green-dim: #00ff6a22;
+  --amber:     #ffb300;
+  --red:       #ff4444;
+  --text:      #c8e6cc;
+  --text2:     #7aa880;
+  --text3:     #4a6b50;
+  --mono:      'JetBrains Mono', monospace;
+  --display:   'Syne', sans-serif;
+  --radius:    4px;
+  --glow:      0 0 20px #00ff6a33, 0 0 60px #00ff6a11;
+  --glow-sm:   0 0 8px #00ff6a44;
+}
+
+/* ═══════════════════════════════════════
+   RESET & BASE
+═══════════════════════════════════════ */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: default;
+  user-select: none;
+}
+
+/* Scanlines overlay */
+body::before {
+  content: '';
+  position: fixed; inset: 0; z-index: 9999;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.07) 2px,
+    rgba(0,0,0,0.07) 4px
+  );
+}
+
+/* CRT vignette */
+body::after {
+  content: '';
+  position: fixed; inset: 0; z-index: 9998;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,0.7) 100%);
+}
+
+/* ═══════════════════════════════════════
+   LAYOUT SHELL
+═══════════════════════════════════════ */
+#app {
+  display: grid;
+  grid-template-rows: 48px 1fr;
+  grid-template-columns: 220px 1fr 200px;
+  height: 100vh;
+  gap: 0;
+}
+
+/* ═══════════════════════════════════════
+   HEADER / TOPBAR
+═══════════════════════════════════════ */
+#topbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 100;
+}
+
+.logo {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 18px;
+  letter-spacing: 4px;
+  color: var(--green);
+  text-shadow: var(--glow-sm);
+  white-space: nowrap;
+}
+.logo span { color: var(--text3); font-weight: 400; }
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text3);
+  font-family: var(--mono);
+}
+.status-item { display: flex; align-items: center; gap: 6px; }
+.status-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--text3);
+  flex-shrink: 0;
+  transition: all 0.3s;
+}
+.status-dot.on {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+  animation: pulse 2s infinite;
+}
+.status-dot.warn { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+.status-dot.err  { background: var(--red);   box-shadow: 0 0 6px var(--red);   }
+
+@keyframes pulse {
+  0%,100% { opacity:1; } 50% { opacity:0.4; }
+}
+
+/* clock */
+#clock { color: var(--text2); letter-spacing: 1px; }
+
+/* ═══════════════════════════════════════
+   LEFT PANEL — rooms + users
+═══════════════════════════════════════ */
+#sidebar {
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-header {
+  padding: 10px 14px 8px;
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: var(--text3);
+  border-bottom: 1px solid var(--border);
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.panel-header .count {
+  background: var(--border2);
+  color: var(--text2);
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 10px;
+}
+
+.room-list { flex: 1; overflow-y: auto; padding: 6px 0; }
+
+.room-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+  transition: all 0.15s;
+  font-size: 12px;
+  color: var(--text2);
+}
+.room-item:hover  { background: var(--green-dim); color: var(--text); }
+.room-item.active {
+  border-left-color: var(--green);
+  background: var(--green-dim);
+  color: var(--green);
+}
+.room-item .room-icon { font-size: 10px; opacity: 0.6; }
+.room-item .unread {
+  margin-left: auto;
+  background: var(--green3);
+  color: var(--green);
+  font-size: 9px;
+  padding: 0 5px;
+  border-radius: 8px;
+  min-width: 16px;
+  text-align: center;
+}
+
+.add-room-btn {
+  margin: 8px 10px;
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px dashed var(--border2);
+  border-radius: var(--radius);
+  color: var(--text3);
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 11px;
+  width: calc(100% - 20px);
+  transition: all 0.2s;
+  text-align: left;
+}
+.add-room-btn:hover { border-color: var(--green3); color: var(--green2); background: var(--green-dim); }
+
+/* presence section */
+.presence-section {
+  border-top: 1px solid var(--border);
+  max-height: 160px;
+  overflow-y: auto;
+}
+.presence-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 14px;
+  font-size: 11px;
+  color: var(--text3);
+}
+.presence-item .p-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green); flex-shrink: 0;
+  box-shadow: 0 0 4px var(--green);
+}
+
+/* scrollbar styling */
+::-webkit-scrollbar { width: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+/* ═══════════════════════════════════════
+   MAIN CHAT AREA
+═══════════════════════════════════════ */
+#main {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+#room-header {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg2);
+  flex-shrink: 0;
+}
+.room-title {
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--green);
+  letter-spacing: 2px;
+}
+.room-meta { font-size: 11px; color: var(--text3); }
+.room-actions { margin-left: auto; display: flex; gap: 8px; }
+.room-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border2);
+  background: transparent;
+  border-radius: var(--radius);
+  color: var(--text2);
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 1px;
+  transition: all 0.15s;
+}
+.room-btn:hover { border-color: var(--green3); color: var(--green); background: var(--green-dim); }
+
+/* message feed */
+#messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scroll-behavior: smooth;
+}
+
+.msg {
+  display: flex;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: var(--radius);
+  transition: background 0.1s;
+  animation: msgIn 0.2s ease-out both;
+}
+.msg:hover { background: var(--bg3); }
+
+@keyframes msgIn {
+  from { opacity:0; transform: translateY(4px); }
+  to   { opacity:1; transform: translateY(0); }
+}
+
+.msg-ts {
+  color: var(--text3);
+  font-size: 10px;
+  min-width: 54px;
+  padding-top: 3px;
+  flex-shrink: 0;
+  letter-spacing: 0.5px;
+}
+.msg-body { flex: 1; }
+.msg-author {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--green2);
+  letter-spacing: 1px;
+  margin-bottom: 1px;
+}
+.msg-author.self { color: var(--amber); }
+.msg-text { color: var(--text); word-break: break-word; user-select: text; }
+
+/* system / event messages */
+.msg.sys .msg-text {
+  color: var(--text3);
+  font-style: italic;
+  font-size: 11px;
+}
+.msg.sys .msg-author { color: var(--text3); }
+.msg.err .msg-text { color: var(--red); }
+.msg.dm .msg-text { color: var(--amber); }
+.msg.dm { background: rgba(255,179,0,0.04); border-left: 2px solid var(--amber); padding-left: 10px; }
+
+/* typing indicator */
+#typing-indicator {
+  padding: 4px 18px 8px;
+  font-size: 11px;
+  color: var(--text3);
+  min-height: 24px;
+  flex-shrink: 0;
+  font-style: italic;
+}
+.typing-dots::after {
+  content: '...';
+  animation: dots 1.2s steps(4, end) infinite;
+}
+@keyframes dots {
+  0%,20%   { content: '.';   }
+  40%      { content: '..';  }
+  60%,100% { content: '...'; }
+}
+
+/* compose bar */
+#compose {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg2);
+  flex-shrink: 0;
+}
+.compose-prefix {
+  color: var(--green);
+  font-size: 13px;
+  flex-shrink: 0;
+  text-shadow: var(--glow-sm);
+}
+#msg-input {
+  flex: 1;
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  caret-color: var(--green);
+}
+#msg-input::placeholder { color: var(--text3); }
+#msg-input:focus {
+  border-color: var(--green3);
+  box-shadow: 0 0 0 2px #00ff6a18;
+}
+#msg-input:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.send-btn {
+  padding: 8px 16px;
+  background: var(--green3);
+  border: 1px solid var(--green2);
+  border-radius: var(--radius);
+  color: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  cursor: pointer;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+.send-btn:hover { background: var(--green2); box-shadow: var(--glow-sm); }
+.send-btn:active { transform: scale(0.97); }
+.send-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+/* ═══════════════════════════════════════
+   RIGHT PANEL — info / log
+═══════════════════════════════════════ */
+#info-panel {
+  background: var(--bg2);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 11px;
+}
+
+.stat-block {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.stat-label {
+  font-size: 9px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--text3);
+  margin-bottom: 4px;
+}
+.stat-value {
+  color: var(--green);
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--display);
+  line-height: 1;
+  text-shadow: var(--glow-sm);
+}
+.stat-value.sm { font-size: 13px; font-family: var(--mono); }
+
+/* event log */
+#event-log-wrap { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+.event-log-list { flex: 1; overflow-y: auto; padding: 6px; }
+.log-entry {
+  padding: 3px 6px;
+  font-size: 10px;
+  color: var(--text3);
+  border-radius: 2px;
+  display: flex; align-items: flex-start; gap: 4px;
+  animation: fadeIn 0.3s ease-out;
+}
+@keyframes fadeIn { from{opacity:0} to{opacity:1} }
+.log-entry .le-ts { flex-shrink: 0; opacity: 0.6; }
+.log-entry.info .le-type { color: var(--green2); }
+.log-entry.warn .le-type { color: var(--amber); }
+.log-entry.err  .le-type { color: var(--red); }
+.log-entry .le-text { word-break: break-all; }
+
+/* ═══════════════════════════════════════
+   MODAL — login / register
+═══════════════════════════════════════ */
+#modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0,0,0,0.85);
+  display: flex; align-items: center; justify-content: center;
+  backdrop-filter: blur(4px);
+}
+#modal-overlay.hidden { display: none; }
+
+.modal {
+  background: var(--bg2);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 32px;
+  width: 380px;
+  box-shadow: 0 0 60px rgba(0,255,106,0.1);
+  animation: modalIn 0.3s cubic-bezier(0.34,1.56,0.64,1);
+}
+@keyframes modalIn {
+  from { opacity:0; transform: scale(0.9) translateY(20px); }
+  to   { opacity:1; transform: scale(1) translateY(0); }
+}
+.modal-logo {
+  font-family: var(--display);
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--green);
+  text-shadow: var(--glow);
+  letter-spacing: 6px;
+  text-align: center;
+  margin-bottom: 6px;
+}
+.modal-sub {
+  text-align: center;
+  color: var(--text3);
+  font-size: 11px;
+  letter-spacing: 2px;
+  margin-bottom: 28px;
+  text-transform: uppercase;
+}
+
+.tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+  gap: 0;
+}
+.tab {
+  flex: 1;
+  padding: 8px;
+  text-align: center;
+  cursor: pointer;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--text3);
+  border-bottom: 2px solid transparent;
+  transition: all 0.2s;
+  margin-bottom: -1px;
+}
+.tab.active { color: var(--green); border-bottom-color: var(--green); }
+.tab:hover:not(.active) { color: var(--text2); }
+
+.field { margin-bottom: 14px; }
+.field label {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--text3);
+  margin-bottom: 6px;
+}
+.field input {
+  width: 100%;
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 9px 12px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s;
+  caret-color: var(--green);
+}
+.field input:focus { border-color: var(--green3); }
+.field input::placeholder { color: var(--text3); }
+
+.primary-btn {
+  width: 100%;
+  padding: 11px;
+  background: var(--green3);
+  border: 1px solid var(--green2);
+  border-radius: var(--radius);
+  color: var(--bg);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  cursor: pointer;
+  transition: all 0.2s;
+  text-transform: uppercase;
+  margin-top: 4px;
+}
+.primary-btn:hover { background: var(--green2); box-shadow: var(--glow); }
+
+.modal-error {
+  background: rgba(255,68,68,0.1);
+  border: 1px solid rgba(255,68,68,0.3);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  color: var(--red);
+  font-size: 11px;
+  margin-bottom: 12px;
+}
+.modal-error.hidden { display: none; }
+
+/* ═══════════════════════════════════════
+   CONTEXT MENU
+═══════════════════════════════════════ */
+.ctx-menu {
+  position: fixed; z-index: 500;
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 4px 0;
+  min-width: 140px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  font-size: 12px;
+}
+.ctx-menu.hidden { display: none; }
+.ctx-item {
+  padding: 7px 14px;
+  cursor: pointer;
+  color: var(--text2);
+  transition: all 0.1s;
+}
+.ctx-item:hover { background: var(--green-dim); color: var(--green); }
+
+/* ═══════════════════════════════════════
+   TOAST NOTIFICATIONS
+═══════════════════════════════════════ */
+#toast-container {
+  position: fixed; top: 60px; right: 12px;
+  z-index: 2000;
+  display: flex; flex-direction: column; gap: 6px;
+  pointer-events: none;
+}
+.toast {
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-left: 3px solid var(--green);
+  border-radius: var(--radius);
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--text);
+  animation: toastIn 0.3s ease-out;
+  min-width: 200px;
+}
+.toast.warn { border-left-color: var(--amber); }
+.toast.err  { border-left-color: var(--red);   }
+@keyframes toastIn {
+  from { opacity:0; transform: translateX(20px); }
+  to   { opacity:1; transform: translateX(0); }
+}
+
+/* ═══════════════════════════════════════
+   EMPTY STATE
+═══════════════════════════════════════ */
+.empty-state {
+  flex: 1; display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  color: var(--text3); gap: 8px;
+}
+.empty-state .big { font-size: 40px; opacity: 0.3; }
+.empty-state .hint { font-size: 12px; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+
+<!-- ═══ MODAL ══════════════════════════ -->
+<div id="modal-overlay">
+  <div class="modal">
+    <div class="modal-logo">NEXUS</div>
+    <div class="modal-sub">Secure Real-time Terminal</div>
+
+    <div class="tabs">
+      <div class="tab active" data-tab="login">Login</div>
+      <div class="tab" data-tab="register">Register</div>
+    </div>
+
+    <div id="modal-error" class="modal-error hidden"></div>
+
+    <!-- LOGIN -->
+    <div id="tab-login">
+      <div class="field">
+        <label>Username</label>
+        <input id="login-user" type="text" placeholder="enter username" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password" />
+      </div>
+      <button class="primary-btn" id="login-btn">[ AUTHENTICATE ]</button>
+    </div>
+
+    <!-- REGISTER -->
+    <div id="tab-register" style="display:none">
+      <div class="field">
+        <label>Username</label>
+        <input id="reg-user" type="text" placeholder="choose username" />
+      </div>
+      <div class="field">
+        <label>Email</label>
+        <input id="reg-email" type="email" placeholder="user@domain.com" />
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input id="reg-pass" type="password" placeholder="••••••••" />
+      </div>
+      <button class="primary-btn" id="register-btn">[ CREATE ACCOUNT ]</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ CONTEXT MENU ═══════════════════ -->
+<div class="ctx-menu hidden" id="ctx-menu">
+  <div class="ctx-item" id="ctx-dm">→ Direct Message</div>
+  <div class="ctx-item" id="ctx-mention">@ Mention</div>
+</div>
+
+<!-- ═══ TOASTS ══════════════════════════ -->
+<div id="toast-container"></div>
+
+<!-- ═══ APP SHELL ═══════════════════════ -->
+<div id="app">
+
+  <!-- TOPBAR -->
+  <div id="topbar">
+    <div class="logo">NEXUS<span>/chat</span></div>
+    <div class="status-bar">
+      <div class="status-item">
+        <div class="status-dot" id="ws-dot"></div>
+        <span id="ws-label">DISCONNECTED</span>
+      </div>
+      <div class="status-item">
+        <div class="status-dot" id="db-dot"></div>
+        <span id="user-label">—</span>
+      </div>
+      <div id="clock"></div>
+    </div>
+  </div>
+
+  <!-- SIDEBAR -->
+  <div id="sidebar">
+    <div class="panel-header">
+      Channels <span class="count" id="room-count">0</span>
+    </div>
+    <div class="room-list" id="room-list"></div>
+    <button class="add-room-btn" id="join-room-btn">+ join / create room</button>
+    <div class="presence-section">
+      <div class="panel-header">Online</div>
+      <div id="presence-list"></div>
+    </div>
+  </div>
+
+  <!-- MAIN -->
+  <div id="main">
+    <div id="room-header">
+      <span class="room-title" id="current-room-title"># —</span>
+      <span class="room-meta" id="current-room-meta"></span>
+      <div class="room-actions">
+        <button class="room-btn" id="leave-room-btn" style="display:none">LEAVE</button>
+        <button class="room-btn" id="history-btn" style="display:none">HISTORY</button>
+      </div>
+    </div>
+
+    <div id="messages">
+      <div class="empty-state" id="empty-state">
+        <div class="big">⬡</div>
+        <div class="hint">Join a room to start messaging</div>
+      </div>
+    </div>
+
+    <div id="typing-indicator"></div>
+
+    <div id="compose">
+      <span class="compose-prefix">›</span>
+      <input id="msg-input" type="text" placeholder="Type a message... (/dm @user msg)" disabled />
+      <button class="send-btn" id="send-btn" disabled>SEND</button>
+    </div>
+  </div>
+
+  <!-- INFO PANEL -->
+  <div id="info-panel">
+    <div class="stat-block">
+      <div class="stat-label">Connections</div>
+      <div class="stat-value" id="stat-connections">—</div>
+    </div>
+    <div class="stat-block">
+      <div class="stat-label">Active Rooms</div>
+      <div class="stat-value" id="stat-rooms">—</div>
+    </div>
+    <div class="stat-block">
+      <div class="stat-label">Connected As</div>
+      <div class="stat-value sm" id="stat-user">—</div>
+    </div>
+    <div id="event-log-wrap">
+      <div class="panel-header">Event Log</div>
+      <div class="event-log-list" id="event-log"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+/* ═══════════════════════════════════════
+   CONFIG — change BASE_URL to match your server
+═══════════════════════════════════════ */
+const CFG = {
+  BASE_URL: 'http://localhost/api/v1',
+  WS_URL:   'ws://localhost/api/v1/ws',
+};
+
+/* ═══════════════════════════════════════
+   STATE
+═══════════════════════════════════════ */
+const state = {
+  token: null,
+  username: null,
+  userId: null,
+  ws: null,
+  activeRoom: null,
+  rooms: [],       // joined rooms
+  messages: {},    // room → [msg]
+  unread: {},      // room → count
+  presence: {},    // userId → username
+  typingTimers: {},
+  typingUsers: {}, // room → Set<username>
+  ctxTarget: null,
+};
+
+/* ═══════════════════════════════════════
+   CLOCK
+═══════════════════════════════════════ */
+function updateClock() {
+  const now = new Date();
+  document.getElementById('clock').textContent =
+    now.toTimeString().slice(0,8);
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+/* ═══════════════════════════════════════
+   TOAST
+═══════════════════════════════════════ */
+function toast(msg, type = 'info', duration = 3000) {
+  const el = document.createElement('div');
+  el.className = `toast ${type === 'error' ? 'err' : type === 'warn' ? 'warn' : ''}`;
+  el.textContent = msg;
+  document.getElementById('toast-container').appendChild(el);
+  setTimeout(() => el.remove(), duration);
+}
+
+/* ═══════════════════════════════════════
+   EVENT LOG
+═══════════════════════════════════════ */
+function logEvent(text, type = 'info') {
+  const log = document.getElementById('event-log');
+  const ts = new Date().toTimeString().slice(0,8);
+  const entry = document.createElement('div');
+  entry.className = `log-entry ${type}`;
+  entry.innerHTML = `<span class="le-ts">${ts}</span><span class="le-type">[${type.toUpperCase()}]</span><span class="le-text"> ${text}</span>`;
+  log.appendChild(entry);
+  log.scrollTop = log.scrollHeight;
+  // cap at 200 entries
+  while (log.children.length > 200) log.removeChild(log.firstChild);
+}
+
+/* ═══════════════════════════════════════
+   WS STATUS
+═══════════════════════════════════════ */
+function setWsStatus(status) {
+  const dot = document.getElementById('ws-dot');
+  const lbl = document.getElementById('ws-label');
+  dot.className = 'status-dot' + (status === 'on' ? ' on' : status === 'err' ? ' err' : status === 'warn' ? ' warn' : '');
+  lbl.textContent = { on: 'LIVE', err: 'ERROR', warn: 'CONNECTING…', off: 'DISCONNECTED' }[status] ?? status.toUpperCase();
+}
+
+/* ═══════════════════════════════════════
+   API HELPERS
+═══════════════════════════════════════ */
+async function api(path, method = 'GET', body = null) {
+  const opts = {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+  };
+  if (state.token) opts.headers['Authorization'] = `Bearer ${state.token}`;
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(CFG.BASE_URL + path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+/* ═══════════════════════════════════════
+   AUTH
+═══════════════════════════════════════ */
+async function login(username, password) {
+  const data = await api('/auth/login', 'POST', { username, password });
+  state.token    = data.access_token;
+  state.username = username;
+  // decode user_id from JWT payload
+  try {
+    const payload = JSON.parse(atob(data.access_token.split('.')[1]));
+    state.userId = payload.sub;
+  } catch(e) { state.userId = username; }
+  onAuthed();
+}
+
+async function register(username, email, password) {
+  await api('/auth/register', 'POST', { username, email, password });
+  await login(username, password);
+}
+
+function onAuthed() {
+  document.getElementById('modal-overlay').classList.add('hidden');
+  document.getElementById('user-label').textContent = state.username;
+  document.getElementById('db-dot').classList.add('on');
+  document.getElementById('stat-user').textContent = state.username;
+  connectWS();
+  loadRooms();
+  logEvent(`Authenticated as ${state.username}`, 'info');
+  toast(`Welcome, ${state.username}`, 'info');
+}
+
+/* ═══════════════════════════════════════
+   WEBSOCKET
+═══════════════════════════════════════ */
+let reconnectDelay = 1000;
+
+function connectWS() {
+  setWsStatus('warn');
+  const ws = new WebSocket(`${CFG.WS_URL}?token=${state.token}`);
+  state.ws = ws;
+
+  ws.onopen = () => {
+    setWsStatus('on');
+    reconnectDelay = 1000;
+    logEvent('WebSocket connected', 'info');
+    // Re-join rooms after reconnect
+    state.rooms.forEach(r => wsJoinRoom(r));
+    enableCompose();
+  };
+
+  ws.onmessage = ({ data }) => {
+    try { handleWSEvent(JSON.parse(data)); }
+    catch(e) { logEvent('Bad WS message: ' + e.message, 'err'); }
+  };
+
+  ws.onclose = (e) => {
+    setWsStatus('off');
+    disableCompose();
+    logEvent(`WS closed (${e.code})`, 'warn');
+    if (state.token) {
+      setTimeout(connectWS, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+    }
+  };
+
+  ws.onerror = () => {
+    setWsStatus('err');
+    logEvent('WS error', 'err');
+  };
+}
+
+function wsSend(event, data = {}) {
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({ event, data }));
+  }
+}
+
+/* ═══════════════════════════════════════
+   WS EVENT HANDLER
+═══════════════════════════════════════ */
+function handleWSEvent(env) {
+  const { event, data } = env;
+  logEvent(`← ${event}`, 'info');
+
+  switch (event) {
+    case 'connected':
+      logEvent(`conn_id: ${data.connection_id}`, 'info');
+      break;
+
+    case 'ping':
+      wsSend('pong');
+      document.getElementById('stat-connections').textContent = data.total ?? '—';
+      break;
+
+    case 'message': {
+      const { room, content, sender_id, sender_name, message_id } = data;
+      if (!state.messages[room]) state.messages[room] = [];
+      state.messages[room].push({ ts: Date.now(), author: sender_name, text: content, self: sender_id === state.userId, id: message_id });
+      if (state.activeRoom === room) renderMessages();
+      else {
+        state.unread[room] = (state.unread[room] || 0) + 1;
+        renderRoomList();
+      }
+      break;
+    }
+
+    case 'direct_message': {
+      const { sender_name, content, sender_id } = data;
+      const isSelf = sender_id === state.userId;
+      addSystemMessage(null, `[DM ${isSelf ? '→ ' + data.target_user_id : 'from ' + sender_name}] ${content}`, 'dm');
+      if (!isSelf) toast(`DM from ${sender_name}: ${content.slice(0,40)}`, 'warn');
+      break;
+    }
+
+    case 'room_joined':
+      if (!state.rooms.includes(data.room)) {
+        state.rooms.push(data.room);
+        state.unread[data.room] = 0;
+        renderRoomList();
+      }
+      setActiveRoom(data.room);
+      addSystemMessage(data.room, `Joined #${data.room}`, 'sys');
+      break;
+
+    case 'room_left':
+      state.rooms = state.rooms.filter(r => r !== data.room);
+      renderRoomList();
+      if (state.activeRoom === data.room) {
+        state.activeRoom = null;
+        updateRoomHeader();
+        renderMessages();
+      }
+      break;
+
+    case 'user_joined':
+      state.presence[data.user_id] = data.username;
+      renderPresence();
+      addSystemMessage(state.activeRoom, `→ ${data.username} connected`, 'sys');
+      break;
+
+    case 'user_left':
+      delete state.presence[data.user_id];
+      renderPresence();
+      addSystemMessage(state.activeRoom, `← ${data.username} disconnected`, 'sys');
+      break;
+
+    case 'presence_list':
+      state.presence = data.users || {};
+      renderPresence();
+      break;
+
+    case 'typing_start': {
+      const { room, username } = data;
+      if (!state.typingUsers[room]) state.typingUsers[room] = new Set();
+      state.typingUsers[room].add(username);
+      renderTyping();
+      break;
+    }
+
+    case 'typing_stop': {
+      const { room, username } = data;
+      state.typingUsers[room]?.delete(username);
+      renderTyping();
+      break;
+    }
+
+    case 'stats':
+      document.getElementById('stat-connections').textContent = data.total_connections ?? '—';
+      document.getElementById('stat-rooms').textContent = data.active_rooms ?? '—';
+      break;
+
+    case 'error':
+      toast(`Error: ${data.message}`, 'error');
+      logEvent(`ERROR ${data.code}: ${data.message}`, 'err');
+      break;
+
+    case 'broadcast':
+      addSystemMessage(null, `[BROADCAST] ${data.message || JSON.stringify(data)}`, 'sys');
+      break;
+
+    default:
+      logEvent(`unhandled: ${event}`, 'warn');
+  }
+}
+
+/* ═══════════════════════════════════════
+   ROOMS
+═══════════════════════════════════════ */
+async function loadRooms() {
+  try {
+    const rooms = await api('/rooms');
+    // render available rooms as hints
+    rooms.forEach(r => {
+      if (!state.rooms.includes(r.name)) {
+        // Add clickable discovery item
+      }
+    });
+  } catch(e) { logEvent('Failed to load rooms: ' + e.message, 'warn'); }
+}
+
+function wsJoinRoom(name) {
+  wsSend('join_room', { room: name });
+}
+
+function wsLeaveRoom(name) {
+  wsSend('leave_room', { room: name });
+}
+
+function setActiveRoom(room) {
+  state.activeRoom = room;
+  state.unread[room] = 0;
+  updateRoomHeader();
+  renderMessages();
+  renderRoomList();
+  wsSend('room_users', { room });
+}
+
+function updateRoomHeader() {
+  const t = document.getElementById('current-room-title');
+  const m = document.getElementById('current-room-meta');
+  const leaveBtn = document.getElementById('leave-room-btn');
+  const histBtn  = document.getElementById('history-btn');
+  if (state.activeRoom) {
+    t.textContent = `# ${state.activeRoom}`;
+    m.textContent = `${(state.messages[state.activeRoom] || []).length} messages`;
+    leaveBtn.style.display = '';
+    histBtn.style.display  = '';
+  } else {
+    t.textContent = '# —';
+    m.textContent = '';
+    leaveBtn.style.display = 'none';
+    histBtn.style.display  = 'none';
+  }
+}
+
+/* ═══════════════════════════════════════
+   RENDER
+═══════════════════════════════════════ */
+function renderRoomList() {
+  const list = document.getElementById('room-list');
+  document.getElementById('room-count').textContent = state.rooms.length;
+  list.innerHTML = state.rooms.map(r => `
+    <div class="room-item ${r === state.activeRoom ? 'active' : ''}" data-room="${r}">
+      <span class="room-icon">#</span>
+      <span>${r}</span>
+      ${(state.unread[r] || 0) > 0 ? `<span class="unread">${state.unread[r]}</span>` : ''}
+    </div>
+  `).join('');
+  list.querySelectorAll('.room-item').forEach(el => {
+    el.addEventListener('click', () => setActiveRoom(el.dataset.room));
+  });
+}
+
+function renderMessages() {
+  const feed = document.getElementById('messages');
+  const empty = document.getElementById('empty-state');
+
+  if (!state.activeRoom) {
+    feed.innerHTML = '';
+    if (empty) {
+      feed.appendChild(empty);
+    } else {
+      feed.innerHTML = '<div class="empty-state" id="empty-state"><div class="big">⬡</div><div class="hint">Join a room to start messaging</div></div>';
+    }
+    updateRoomHeader();
+    return;
+  }
+
+  if (empty) empty.remove();
+  const msgs = state.messages[state.activeRoom] || [];
+
+  // Only re-render if dirty (simple check)
+  const currentCount = feed.querySelectorAll('.msg').length;
+  if (currentCount === msgs.length) return;
+
+  // Keep existing messages, append new ones
+  const existing = feed.querySelectorAll('.msg').length;
+  msgs.slice(existing).forEach(m => {
+    const el = document.createElement('div');
+    el.className = `msg ${m.sys ? 'sys' : ''} ${m.type || ''}`;
+    if (m.type === 'dm') el.className += ' dm';
+    el.innerHTML = `
+      <span class="msg-ts">${new Date(m.ts).toTimeString().slice(0,5)}</span>
+      <div class="msg-body">
+        ${m.sys ? '' : `<div class="msg-author ${m.self ? 'self' : ''}">${m.author}</div>`}
+        <div class="msg-text">${escapeHtml(m.text)}</div>
+      </div>
+    `;
+    if (!m.sys) {
+      el.querySelector('.msg-author').addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        showCtxMenu(e.clientX, e.clientY, m.author, m.self);
+      });
+    }
+    feed.appendChild(el);
+  });
+
+  feed.scrollTop = feed.scrollHeight;
+  updateRoomHeader();
+}
+
+function addSystemMessage(room, text, type = 'sys') {
+  const targetRoom = room || state.activeRoom;
+  if (!targetRoom) {
+    // Add to feed directly
+    if (type !== 'sys') {
+      const el = document.createElement('div');
+      el.className = `msg ${type}`;
+      el.innerHTML = `
+        <span class="msg-ts">${new Date().toTimeString().slice(0,5)}</span>
+        <div class="msg-body"><div class="msg-text">${escapeHtml(text)}</div></div>
+      `;
+      document.getElementById('messages').appendChild(el);
+      document.getElementById('messages').scrollTop = 9999;
+    }
+    return;
+  }
+  if (!state.messages[targetRoom]) state.messages[targetRoom] = [];
+  state.messages[targetRoom].push({ ts: Date.now(), text, sys: type === 'sys', type });
+  if (state.activeRoom === targetRoom) renderMessages();
+}
+
+function renderPresence() {
+  const list = document.getElementById('presence-list');
+  const users = Object.entries(state.presence);
+  list.innerHTML = users.map(([id, name]) => `
+    <div class="presence-item"><span class="p-dot"></span>${name}</div>
+  `).join('') || '<div class="presence-item" style="opacity:0.4">No users online</div>';
+}
+
+function renderTyping() {
+  const el = document.getElementById('typing-indicator');
+  if (!state.activeRoom) { el.innerHTML = ''; return; }
+  const users = [...(state.typingUsers[state.activeRoom] || [])].filter(u => u !== state.username);
+  if (!users.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<span>${users.join(', ')} ${users.length === 1 ? 'is' : 'are'} typing</span><span class="typing-dots"></span>`;
+}
+
+function enableCompose() {
+  document.getElementById('msg-input').disabled = false;
+  document.getElementById('send-btn').disabled = false;
+}
+
+function disableCompose() {
+  document.getElementById('msg-input').disabled = true;
+  document.getElementById('send-btn').disabled = true;
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+          .replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+
+/* ═══════════════════════════════════════
+   CONTEXT MENU
+═══════════════════════════════════════ */
+function showCtxMenu(x, y, username, isSelf) {
+  if (isSelf) return;
+  state.ctxTarget = username;
+  const menu = document.getElementById('ctx-menu');
+  menu.style.left = x + 'px';
+  menu.style.top  = y + 'px';
+  menu.classList.remove('hidden');
+}
+document.addEventListener('click', () => document.getElementById('ctx-menu').classList.add('hidden'));
+
+document.getElementById('ctx-dm').addEventListener('click', () => {
+  if (state.ctxTarget) {
+    document.getElementById('msg-input').value = `/dm @${state.ctxTarget} `;
+    document.getElementById('msg-input').focus();
+  }
+});
+document.getElementById('ctx-mention').addEventListener('click', () => {
+  if (state.ctxTarget) {
+    const inp = document.getElementById('msg-input');
+    inp.value += `@${state.ctxTarget} `;
+    inp.focus();
+  }
+});
+
+/* ═══════════════════════════════════════
+   SEND MESSAGE
+═══════════════════════════════════════ */
+function sendMessage() {
+  const inp = document.getElementById('msg-input');
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = '';
+
+  // /dm @user message
+  const dmMatch = text.match(/^\/dm\s+@(\S+)\s+(.+)$/);
+  if (dmMatch) {
+    wsSend('direct_message', { target_user_id: dmMatch[1], content: dmMatch[2] });
+    logEvent(`DM → ${dmMatch[1]}`, 'info');
+    return;
+  }
+
+  // /join room
+  const joinMatch = text.match(/^\/join\s+(\S+)$/);
+  if (joinMatch) {
+    const room = joinMatch[1];
+    if (!state.rooms.includes(room)) wsJoinRoom(room);
+    else setActiveRoom(room);
+    return;
+  }
+
+  // /leave
+  if (text === '/leave' && state.activeRoom) {
+    wsLeaveRoom(state.activeRoom);
+    return;
+  }
+
+  // /stats
+  if (text === '/stats') { wsSend('stats'); return; }
+
+  if (!state.activeRoom) { toast('Join a room first', 'warn'); return; }
+  wsSend('message', { room: state.activeRoom, content: text });
+
+  // stop typing
+  clearTimeout(state.typingTimers[state.activeRoom]);
+  wsSend('typing_stop', { room: state.activeRoom });
+}
+
+document.getElementById('send-btn').addEventListener('click', sendMessage);
+document.getElementById('msg-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+
+// typing indicator
+let typingActive = {};
+document.getElementById('msg-input').addEventListener('input', () => {
+  if (!state.activeRoom) return;
+  const room = state.activeRoom;
+  if (!typingActive[room]) {
+    wsSend('typing_start', { room });
+    typingActive[room] = true;
+  }
+  clearTimeout(state.typingTimers[room]);
+  state.typingTimers[room] = setTimeout(() => {
+    wsSend('typing_stop', { room });
+    typingActive[room] = false;
+  }, 2000);
+});
+
+/* ═══════════════════════════════════════
+   ROOM CONTROLS
+═══════════════════════════════════════ */
+document.getElementById('join-room-btn').addEventListener('click', () => {
+  const name = prompt('Room name to join/create:')?.trim();
+  if (name) wsJoinRoom(name);
+});
+
+document.getElementById('leave-room-btn').addEventListener('click', () => {
+  if (state.activeRoom) wsLeaveRoom(state.activeRoom);
+});
+
+document.getElementById('history-btn').addEventListener('click', async () => {
+  if (!state.activeRoom) return;
+  try {
+    const msgs = await api(`/rooms/${state.activeRoom}/history?limit=100`);
+    state.messages[state.activeRoom] = msgs.map(m => ({
+      ts: new Date(m.created_at).getTime(),
+      author: m.sender_id,
+      text: m.content,
+      self: m.sender_id === state.userId,
+    }));
+    // clear rendered and re-render
+    const feed = document.getElementById('messages');
+    feed.querySelectorAll('.msg').forEach(e => e.remove());
+    renderMessages();
+    toast(`Loaded ${msgs.length} historical messages`, 'info');
+  } catch(e) { toast('History failed: ' + e.message, 'error'); }
+});
+
+/* ═══════════════════════════════════════
+   AUTH MODAL
+═══════════════════════════════════════ */
+// Tabs
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById('tab-login').style.display    = tab.dataset.tab === 'login'    ? '' : 'none';
+    document.getElementById('tab-register').style.display = tab.dataset.tab === 'register' ? '' : 'none';
+    document.getElementById('modal-error').classList.add('hidden');
+  });
+});
+
+function showModalError(msg) {
+  const el = document.getElementById('modal-error');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+document.getElementById('login-btn').addEventListener('click', async () => {
+  const u = document.getElementById('login-user').value.trim();
+  const p = document.getElementById('login-pass').value;
+  if (!u || !p) { showModalError('All fields required'); return; }
+  try {
+    document.getElementById('login-btn').textContent = '[ AUTHENTICATING... ]';
+    await login(u, p);
+  } catch(e) {
+    showModalError(e.message);
+    document.getElementById('login-btn').textContent = '[ AUTHENTICATE ]';
+  }
+});
+
+document.getElementById('register-btn').addEventListener('click', async () => {
+  const u = document.getElementById('reg-user').value.trim();
+  const e = document.getElementById('reg-email').value.trim();
+  const p = document.getElementById('reg-pass').value;
+  if (!u || !e || !p) { showModalError('All fields required'); return; }
+  try {
+    document.getElementById('register-btn').textContent = '[ CREATING... ]';
+    await register(u, e, p);
+  } catch(err) {
+    showModalError(err.message);
+    document.getElementById('register-btn').textContent = '[ CREATE ACCOUNT ]';
+  }
+});
+
+// Enter key support in modal
+['login-user','login-pass'].forEach(id => {
+  document.getElementById(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('login-btn').click();
+  });
+});
+['reg-user','reg-email','reg-pass'].forEach(id => {
+  document.getElementById(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('register-btn').click();
+  });
+});
+
+/* ═══════════════════════════════════════
+   INIT
+═══════════════════════════════════════ */
+renderRoomList();
+renderPresence();
+logEvent('NEXUS terminal ready', 'info');
+logEvent(`Target: ${CFG.BASE_URL}`, 'info');
+</script>
+</body>
+</html>
